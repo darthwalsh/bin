@@ -1,58 +1,87 @@
-# My Design Sketch for a TechStack File
-- Probably first YAML file with each of our cloud resources
-- Nice to have some markdown blurb too
-- Would be good to have some cloud automation, but also be able to run locally
+# Tech stack file: `.my-tech-stack.md`
+- One file per repo: YAML frontmatter is the data, markdown below it is the blurb, GitHub renders it
+- Curated architectural choices + status fields source can't infer; not a copy of `package.json`
+- Aggregated locally across repos for queries; no hosted inventory dependency
 
 ## Why bother now that AI agents can crawl the stack?
-A modern coding agent can derive the full stack manifest of any repo from `README.md` / `package.json` / `pyproject.toml` / `*.csproj` / `Dockerfile` / `*.yml` in seconds. So `techstack.yml` could be a cache of AI ouput saving tokens, and read by for humans and dashboards.
+A modern coding agent can derive the full stack manifest of any repo from `README.md` / `package.json` / `pyproject.toml` / `*.csproj` / `Dockerfile` / `*.yml` in seconds. So `.my-tech-stack.md` is a cache of that derivation, plus the parts derivation can't know, read by humans and dashboards.
 
 Use cases:
 - A **public-facing rollup** across many repos (status, deprecation dates, owners).
-- **Status fields the source can't infer** — `Status: Maintenance mode`, `deprecated: 2028-01-01`, billing tier.
+- **Status fields the source can't infer** — `status: maintenance`, `deprecated: 2028-01-01`, billing tier.
 - **Cross-repo consistency checks** — "every active repo must declare a CI provider (or pre-commit hooks)".
+- **Queries by ancestor** — canonical IDs with the taxonomy (parent links) kept once in `bin`: `firebase-realtime-database -> firebase -> google-cloud`. "Uses Google Cloud", "uses Firebase", and "uses Realtime Database specifically" are all one query, no spelling drift. (RunTheGlobe is Cloud Firestore, not Realtime Database — the distinction is the point.)
 
-Workflow that uses both: keep `techstack.yml` for the curated/business metadata, and have an agent skill that reviews the YAML against what it finds in the repo so the manifest doesn't go stale. See also [[techstack.current]] for my hand-curated cross-language comparison.
+Workflow that uses both: keep `.my-tech-stack.md` for the curated/business metadata, and have an agent skill that reviews it against what it finds in the repo so the manifest doesn't go stale. See also [[techstack.current]] for my hand-curated cross-language comparison.
+
+## Schema sketch
+Author as a mapping by role. A value is a scalar ID, a list of IDs, or an object when there's a version/note; the exporter normalizes all three to one row per repo/component/role/tech. A tool with two roles (ruff) is listed twice — explicit beats clever. Roles are a schema `enum` (a typo'd role shouldn't silently become a new one); IDs are pattern-checked and validated against the taxonomy.
+
+e.g. `bin/.my-tech-stack.md`:
+```yaml
+---
+schema: 1
+status: active
+kind: scripts-and-notes
+platforms: [windows, macos, linux]
+uses:
+  language: [powershell, {id: python, version: ">=3.13"}]
+  formatter: ruff
+  linter: ruff
+  package-manager: uv
+  test: [pytest, pester]
+  toolchain: mise
+  ci: github-actions
+  dependency-updates: renovate
+---
+# bin
+Scripts for windows / mac / linux, and also documentation for me.
+```
+
+Multi-component repos nest one level: `components: {web: {uses: {...}}, functions: {uses: {...}}}`.
+
+Name/schema notes:
+- Not StackShare's `techstack.yml`: different schema, so different name (see below).
+- `.my-tech-stack.md` is distinctive enough to register a JSON Schema `fileMatch` in SchemaStore later; start with a `$schema` URL. Tradeoff to test: editor schema association is weaker for frontmatter in `.md` than for a plain `.yml`. Fallback is `.my-tech-stack.yml` + a generated `.md`.
+- Keep each file to ~5-10 architectural choices plus the non-inferable fields.
+
+## Aggregation
+No clones needed: one aliased GraphQL request via `gh` fetched a file blob for all 87 public repos in ~6s (rate-limit cost 1/5000/hr); a missing file returns `null`, and the same query carries `isArchived`, `pushedAt`, and blob `oid` for caching. Run under my own `gh` auth to include private repos. Export JSON + long-format CSV (`repos`, `repo_tech`) for analysis; derived, never hand-edited.
+
+Archived repos don't get unarchived for this: keep an override with the same schema in `bin` under `stack/overrides/`. Repo-local file wins; the exporter warns if both exist, so overrides can't silently diverge.
 
 ## e.g. stack for https://github.com/darthwalsh/dotNetBytes
-- Status: Maintenance mode (or Active, Alpha, Done, etc.)
-- Languages
-    - C#
-    - JS
-    - IL
-- Framework
-    - dotnet6
-        - *deprecated e.g. 2028-01-01*
-    - browser JS
-    - mstest v2
-- CI/CD
-    - Appveyor
-        - link: https://ci.appveyor.com/project/darthwalsh/dotnetbytes
-        - Images: Win10 VS2022
-    - *9/10 last builds succeeded*
-- Cloud:
-    - GCP Function
-        - version: v1
-        - runtime dotnet6
-        - *deprecated e.g. 2025-01-01*
-    - *Billing: free tier*
-- Databases
-- Publish to:
-    - Docker images/registory
-    - nuget/npm library
-    - cloud S3 bucket
-    - Github Pages / CloudFlare Pages
-- Dependency automated update:
-- Published libraries to nuget
+```yaml
+---
+schema: 1
+status: maintenance
+kind: web-app
+url: https://dotnet.carlwa.com
+uses:
+  language: [csharp, javascript]
+  framework: {id: aspnet-core, version: "10"}
+  test: mstest
+  packaging: docker
+  hosting:
+    - {id: fly-io, note: backend}
+    - {id: cloudflare-pages, note: frontend}
+  ci: appveyor
+---
+# dotNetBytes
+Visual disassembler for .NET assemblies.
+```
+(The old sketch here had a GCP Function on dotnet6 — long gone. That staleness is the failure mode the agent review is for.)
 
-Key:
-- *italics:* nice to have, but could be added in some post-processing state and not in YAML
+More demo extractions (status = curated guess):
+- RunTheGlobe: alpha; JS + Leaflet, Firebase Auth + Cloud Firestore, Firebase Functions on Node 22, Secret Manager, Strava API; plus an offline MapPainter tool on .NET 5.
+- Austerity: dormant; Node + Express + `ws`, vanilla JS, Jasmine, Renovate; Azure hosting is gone.
 
-Then last, I could have a script to combine the tables into one big my-projects stack?
-- Maybe use symlink or markdown embed
-
-- [ ] idea: copy some of the markdown-summary/techstack.md or YML syntax from https://github.com/stackshareio/awesome-stacks/pull/77/files#diff-937a76ed9e53c397ca8eff62b127e9cdcdceb26d9752e92522d5271661d6ad15
 # StackShare
-https://stackshare.io/tech-stack-file
+https://stackshare.io/tech-stack-file (now 404)
+
+Acquired by FOSSA 2024-08-01; Enterprise sunset; no SchemaStore entry for `techstack.yml` — the file format is orphaned. Relaunched Dec 2025 as hosted detection instead: `npx stackshare` scans and publishes to their site, and FOSSA has a hosted "Tech Stack Management" inventory coming. That hosted dependency is what `.my-tech-stack.md` avoids.
+
+- [x] Tried `npx stackshare scan --dry-run --json --all` (v0.0.5, 2026-12-19) on bin / dotNetBytes / RunTheGlobe / Austerity: no login needed for dry-run, JSON out, writes no file. Detection is a seed, not a source of truth — missed PowerShell/ruff/uv in bin, Fly.io/Cloudflare/AppVeyor/MSTest in dotNetBytes, and any Firestore-vs-Realtime-Database distinction in RunTheGlobe; false positives included ASP.NET Core + Netlify Functions in RunTheGlobe and ktlint in dotNetBytes. No markdown rendering and no data-file input either (commands are only `login`/`logout`/`scan`; output is terminal/JSON or a hosted post) — the old GitHub App's `techstack.yml` -> `techstack.md` rendering did not carry over, so `.my-tech-stack.md` frontmatter rendering on GitHub is what avoids building a renderer.
 - [x] Installed on three cloudish repos: https://github.com/settings/installations/54196617
 - [x] draft email to tell them about 404: https://web.archive.org/web/20240816185658/https://github.com/marketplace/stack-file
 
